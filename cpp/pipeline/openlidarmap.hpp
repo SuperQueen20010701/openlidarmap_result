@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <condition_variable>
 #include <deque>
 #include <memory>
@@ -31,7 +32,7 @@ public:
     bool initialize(const std::string &map_path,
                     const std::string &scans_dir,
                     const std::string &output_path,
-                    const Vector7d &initial_pose = Vector7d(0, 0, 0, 0, 0, 0, 1));
+                    const Vector7d &initial_pose = Vector7d::Unit(6));
 
     bool run();
     void writeResults() const;
@@ -45,8 +46,6 @@ private:
                          const small_gicp::RegistrationResult &scan2scan_result);
     Vector7d predictNextPose();
 
-    void updateVisualization(const small_gicp::PointCloud::Ptr &cloud);
-    void handleVisualizationControls(guik::LightViewer *viewer);
     void waitIfPaused();
     void processingLoop();
     void saveSubmap();
@@ -70,8 +69,6 @@ private:
     size_t pose_index_{1};
 
     std::mutex pause_mutex_;
-    std::mutex visualization_mutex_;
-    std::mutex viewer_mutex_;
     std::condition_variable pause_cv_;
     std::atomic<bool> paused_{false};
     std::atomic<bool> stop_requested_{false};

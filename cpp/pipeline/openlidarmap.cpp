@@ -1,7 +1,4 @@
 #include "pipeline/openlidarmap.hpp"
-
-#include <guik/viewer/async_light_viewer.hpp>
-#include <guik/viewer/light_viewer.hpp>
 #include <memory>
 
 #include "io/loader_factory.hpp"
@@ -108,52 +105,10 @@ bool Pipeline::run() {
     guik::LightViewer *async_viewer = nullptr;
 
     try {
-        if (config_.pipeline_.visualize) {
-            async_viewer = guik::LightViewer::instance();
-            if (!async_viewer) {
-                std::cerr << "Failed to initialize visualization" << std::endl;
-                return false;
-            }
-
-            auto viewer = guik::viewer();
-            viewer->set_clear_color({0.1f, 0.1f, 0.1f, 1.0f});
-            if (!viewer) {
-                std::cerr << "Guik viewer is null immediately after LightViewer init" << std::endl;
-                return false;
-            }
-
-            Eigen::Vector2f z_range(0.0f, 100.0f);
-            async_viewer->invoke([=] {
-                auto viewer = guik::viewer();
-                if (viewer) {
-                    viewer->shader_setting().add("z_range", z_range);
-                }
-            });
-
-            // Map visualization
-            // auto map = scan2map_registration_->get_map();
-            // auto voxel_cloud = small_gicp::traits::voxel_points(*map);
-            // auto viewer_ptr = std::shared_ptr<guik::LightViewer>(async_viewer,
-            // [](guik::LightViewer *) {}); std::vector<Eigen::Vector4d>
-            // points_copy(voxel_cloud.begin(), voxel_cloud.end()); viewer_ptr->invoke(
-            //     [points = std::move(points_copy), pose = Eigen::Isometry3d::Identity(), viewer =
-            //     viewer_ptr]() { viewer->update_points("map", points,
-            //         guik::FlatWhite(Eigen::Isometry3d::Identity()));
-            //     });
-        }
-
         processing_thread_ = std::thread(&Pipeline::processingLoop, this);
 
         while (!stop_requested_) {
-            if (config_.pipeline_.visualize && async_viewer) {
-                if (!async_viewer->spin_once()) {
-                    stop_requested_ = true;
-                    break;
-                }
-                handleVisualizationControls(async_viewer);
-            } else {
-                utils::printProgressBar(progress_, current_processing_time_);
-            }
+            utils::printProgressBar(progress_, current_processing_time_);
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
         }
 
@@ -183,10 +138,6 @@ void Pipeline::processingLoop() {
             if (!processFrame(frame)) {
                 stop_requested_ = true;
                 break;
-            }
-
-            if (config_.pipeline_.visualize) {
-                updateVisualization(frame);
             }
 
             timer_.lap();
@@ -311,89 +262,6 @@ void Pipeline::addPose(const Vector7d &pose) { poses_.emplace_back(pose); }
 
 Vector7d Pipeline::predictNextPose() {
     return ConstantDistancePredictor::predict(poses_[pose_index_], poses_[pose_index_ - 1]);
-}
-
-void Pipeline::updateVisualization(const small_gicp::PointCloud::Ptr &cloud) {
-    std::lock_guard<std::mutex> lock(visualization_mutex_);
-    if (!config_.pipeline_.visualize || !cloud) {
-        return;
-    }
-
-    auto async_viewer = guik::LightViewer::instance();
-    if (!async_viewer) {
-        return;
-    }
-
-    auto viewer_ptr = std::shared_ptr<guik::LightViewer>(async_viewer, [](guik::LightViewer *) {});
-
-    auto map = scan2scan_registration_->get_map();
-    if (!map || pose_index_ >= poses_.size()) {
-        return;
-    }
-
-    auto voxel_cloud = small_gicp::traits::voxel_points(*map);
-    if (voxel_cloud.empty()) {
-        return;
-    }
-
-    std::vector<Eigen::Vector4d> points_copy(voxel_cloud.begin(), voxel_cloud.end());
-    auto current_pose = poses_[pose_index_ - 1];
-    auto pose_isometry = utils::PoseUtils::poseVectorToIsometry(current_pose);
-
-    viewer_ptr->invoke(
-        [points = std::move(points_copy), pose = pose_isometry, viewer = viewer_ptr]() {
-            try {
-                auto gui_viewer = guik::viewer();
-                if (!gui_viewer) return;
-
-                // Update view parameters
-                Eigen::Vector2f z_range;
-                z_range[0] = pose.translation().z() - 3.0f;
-                z_range[1] = pose.translation().z() + 10.0f;
-                gui_viewer->shader_setting().add("z_range", z_range);
-
-                // Update points
-                if (!points.empty()) {
-                    viewer->update_points("scan2scan", points,
-                                          guik::Rainbow(Eigen::Isometry3d::Identity()));
-                }
-
-                // Update camera
-                viewer->lookat(pose.translation().cast<float>());
-                viewer->update_coord(guik::anon(), guik::VertexColor(pose).scale(0.5f));
-
-            } catch (const std::exception &e) {
-                std::cerr << "Visualization update failed: " << e.what() << std::endl;
-            }
-        });
-}
-
-void Pipeline::handleVisualizationControls(guik::LightViewer *viewer) {
-    std::lock_guard<std::mutex> lock(viewer_mutex_);
-    if (!viewer) return;
-
-    viewer->invoke([this] {
-        ImGui::Begin("Pipeline Status");
-        ImGui::Text("Processing Time: %.2f ms", current_processing_time_);
-        ImGui::ProgressBar(progress_, ImVec2(-1, 0),
-                           (std::to_string(static_cast<int>(progress_ * 100)) + "%").c_str());
-
-        if (ImGui::Button(paused_ ? "Resume" : "Pause")) {
-            std::unique_lock<std::mutex> lock(pause_mutex_);
-            paused_ = !paused_;
-            if (!paused_) {
-                pause_cv_.notify_one();
-            }
-        }
-        ImGui::SameLine();
-        if (ImGui::Button("Stop")) {
-            stop_requested_ = true;
-            paused_ = false;
-            pause_cv_.notify_one();
-        }
-
-        ImGui::End();
-    });
 }
 
 void Pipeline::waitIfPaused() {
